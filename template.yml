@@ -35,6 +35,14 @@ Metadata:
         Parameters:
           - ForceHost
           - Preflight
+      - Label:
+          default: "Post-Processing"
+        Parameters:
+          - PostProcessorLayer
+          - PostProcessorModule
+          - PostProcessorConfig
+          - PostProcessorOnError
+          - PostProcessorPolicy
 Parameters:
   CorsAllowCredentials:
     Type: String
@@ -101,6 +109,42 @@ Parameters:
       - false
       - true
     Default: false
+  PostProcessorConfig:
+    Type: String
+    Description: >
+      Optional JSON object passed to the post-processor module's `init` function.
+      Do not put secrets here; reference them (e.g., a Secrets Manager ARN) instead.
+    Default: ""
+  PostProcessorLayer:
+    Type: String
+    Description: >
+      ARN (including version) of a Lambda layer containing a post-processor module.
+      The layer must be in the same region as the stack, built for the same
+      architecture and runtime as the IIIF function, and shared with this account.
+    Default: ""
+  PostProcessorModule:
+    Type: String
+    Description: >
+      Module that post-processes each generated image before it is returned: a
+      package name in the layer's `nodejs/node_modules` directory, or an absolute
+      path (e.g., `/opt/nodejs/my-processor/index.js`). Leave blank to disable
+      post-processing.
+    Default: ""
+  PostProcessorOnError:
+    Type: String
+    Description: >
+      What to do when the post-processor fails: `fail` returns a 500 error;
+      `passthrough` returns the unprocessed image.
+    AllowedValues:
+      - fail
+      - passthrough
+    Default: fail
+  PostProcessorPolicy:
+    Type: String
+    Description: >
+      ARN of an IAM managed policy to attach to the IIIF function's role, granting
+      any permissions the post-processor needs (e.g., KMS or Secrets Manager).
+    Default: ""
   PyramidLimit:
     Type: Number
     Description:
@@ -123,6 +167,20 @@ Conditions:
   UseForceHost:
     Fn::Not:
       - Fn::Equals: [!Ref ForceHost, ""]
+  UsePostProcessor:
+    Fn::Not:
+      - Fn::Equals: [!Ref PostProcessorModule, ""]
+  UsePostProcessorConfig:
+    Fn::And:
+      - Condition: UsePostProcessor
+      - Fn::Not:
+          - Fn::Equals: [!Ref PostProcessorConfig, ""]
+  UsePostProcessorLayer:
+    Fn::Not:
+      - Fn::Equals: [!Ref PostProcessorLayer, ""]
+  UsePostProcessorPolicy:
+    Fn::Not:
+      - Fn::Equals: [!Ref PostProcessorPolicy, ""]
   UsePixelDensity:
     Fn::Not:
       - Fn::Equals: [!Ref PixelDensity, 0]
@@ -157,6 +215,10 @@ Resources:
       CodeUri: ./src
       Layers:
         - !Ref Dependencies
+        - Fn::If:
+            - UsePostProcessorLayer
+            - !Ref PostProcessorLayer
+            - !Ref AWS::NoValue
       Policies:
         - AWSLambdaExecute
         - Version: "2012-10-17"
@@ -179,6 +241,10 @@ Resources:
                 - s3:GetBucketLocation
               Resource:
                 Fn::Sub: "arn:aws:s3:::${SourceBucket}"
+        - Fn::If:
+            - UsePostProcessorPolicy
+            - !Ref PostProcessorPolicy
+            - !Ref AWS::NoValue
       Environment:
         Variables:
           corsAllowCredentials: !Ref CorsAllowCredentials
@@ -195,6 +261,21 @@ Resources:
             Fn::If:
               - UseForceHost
               - !Ref ForceHost
+              - !Ref AWS::NoValue
+          postProcessor:
+            Fn::If:
+              - UsePostProcessor
+              - !Ref PostProcessorModule
+              - !Ref AWS::NoValue
+          postProcessorConfig:
+            Fn::If:
+              - UsePostProcessorConfig
+              - !Ref PostProcessorConfig
+              - !Ref AWS::NoValue
+          postProcessorOnError:
+            Fn::If:
+              - UsePostProcessor
+              - !Ref PostProcessorOnError
               - !Ref AWS::NoValue
           preflight: !Ref Preflight
           pyramidLimit:

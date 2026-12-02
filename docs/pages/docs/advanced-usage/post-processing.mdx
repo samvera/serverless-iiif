@@ -1,0 +1,100 @@
+import { Callout } from 'nextra/components';
+
+### Post-Processing
+
+The IIIF function can pass each generated image through a *post-processor* before returning it. A post-processor is a
+Node.js module, supplied in a [Lambda layer](https://docs.aws.amazon.com/lambda/latest/dg/chapter-layers.html), that can
+replace the image body, change its content type, and add response headers. Uses include embedding provenance data (such as
+a C2PA manifest), adding watermarks, and attaching custom headers.
+
+Post-processing is off unless `PostProcessorModule` is set. It runs in the IIIF function itself, so no other Lambda
+function, S3 round trip, or CloudFront function is involved.
+
+#### What gets post-processed
+
+Only generated images. `info.json` documents, redirects, and errors are returned unchanged. CloudFront caches the
+post-processed response like any other.
+
+#### Parameters
+
+| Parameter | Description |
+|---|---|
+| `PostProcessorLayer` | ARN (including version) of the layer containing the module |
+| `PostProcessorModule` | The module to load: a package name in the layer's `nodejs/node_modules` directory, or an absolute path such as `/opt/nodejs/my-processor/index.js`. Leave blank to disable post-processing. |
+| `PostProcessorConfig` | Optional JSON object passed to the module's `init` function |
+| `PostProcessorOnError` | `fail` (default) returns a `500` error when the post-processor fails; `passthrough` returns the unprocessed image instead |
+| `PostProcessorPolicy` | ARN of an IAM managed policy to attach to the IIIF function's role, for permissions the post-processor needs (for example, KMS or Secrets Manager) |
+
+<Callout type="warning">
+  The post-processor runs with the IIIF function's IAM role, memory, and timeout. Any permissions granted through
+  `PostProcessorPolicy` are available to the whole function, and the function's `IiifLambdaTimeout` must cover both
+  image generation and post-processing. Don't put secrets in `PostProcessorConfig`, which is stored as an environment
+  variable; pass a reference (such as a Secrets Manager ARN) and fetch the secret in `init`.
+</Callout>
+
+#### Writing a post-processor
+
+The module must export a `postProcess` function (as a named export, a CommonJS property, or the default export). It may
+also export an `init` function, which is called once per execution environment, before the first image, with the parsed
+`PostProcessorConfig` (or `{}`). If `init` throws, the error policy applies to that request and `init` is retried on the
+next one.
+
+```JavaScript
+// nodejs/node_modules/my-processor/index.js
+let settings;
+
+exports.init = async (config) => {
+  settings = config; // e.g., load keys or certificates here
+};
+
+exports.postProcess = async ({ body, contentType, canonicalLink, profileLink, request, event }) => {
+  if (contentType !== 'image/jpeg') return; // returning nothing leaves the image unchanged
+  if (event.queryStringParameters?.unsigned === 'true') return;
+  const signed = await sign(body, settings);
+  return {
+    body: signed, // Buffer or Uint8Array
+    headers: { 'X-Processed-By': 'my-processor' }
+  };
+};
+```
+
+`postProcess` receives:
+
+* `body`: the generated image, as a `Buffer`
+* `contentType`: its MIME type
+* `canonicalLink` and `profileLink`: the IIIF canonical URL and profile for the image
+* `request`: `{ uri, path, headers }` describing the incoming request (`headers` is read-only)
+* `event`: a copy of the [Lambda function URL event](https://docs.aws.amazon.com/lambda/latest/dg/urls-invocation.html#urls-payloads),
+  for decisions based on anything else in the request, such as query string parameters, cookies, or the request context.
+  Changing it has no effect on the IIIF function.
+
+<Callout type="info">
+  If CloudFront sits in front of the function, only the headers, query strings, and cookies that the distribution
+  forwards to the origin (through its cache policy or origin request policy) appear in `request.headers` and `event`.
+  Anything the post-processor's output depends on should also be part of the cache key, or CloudFront may serve one
+  variant to requests that should get another.
+</Callout>
+
+It can return nothing, to leave the image as it is, or an object with any of:
+
+* `body`: a replacement `Buffer` or `Uint8Array`
+* `contentType`: a replacement MIME type
+* `headers`: additional response headers, as string values. `Content-Type`, `Content-Length`, `Transfer-Encoding`, and
+  `Connection` are ignored (use `contentType` to change the type), and the CORS headers are always set by the IIIF function.
+
+Anything else (a string body, non-string header values, and so on) is treated as a failure and handled according to
+`PostProcessorOnError`.
+
+#### Packaging the layer
+
+* Put the module under `nodejs/node_modules/<name>/` in the layer, so it can be loaded by name.
+* The module can be CommonJS or an ES module. For an ES module loaded by name, include a `package.json` in its
+  directory with `"type": "module"` and a `main` field (for example, `{ "name": "<name>", "type": "module", "main": "index.js" }`);
+  without `main`, only `index.js` is found. Alternatively, set `PostProcessorModule` to the absolute path of the file
+  (such as `/opt/nodejs/node_modules/<name>/index.mjs`).
+* Bundling the module into a single file (with esbuild or `bun build --target=node`) keeps its dependencies from
+  overwriting the IIIF function's own dependencies, which share `/opt/nodejs/node_modules`.
+* Build any native code for the same runtime (Node.js 24 on Amazon Linux 2023) and architecture as the IIIF function.
+* The function and all of its layers must fit within Lambda's 250 MB unzipped limit, which the image-processing
+  dependencies already use a good share of.
+* The layer must be in the same region as the stack and, if it belongs to another account, shared with yours.

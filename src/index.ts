@@ -9,6 +9,7 @@ import {
 import createDebug from "debug";
 import {
   addCorsHeaders,
+  eventPath,
   parseDensity,
   getUri,
   inspect,
@@ -16,6 +17,7 @@ import {
 } from "./helpers";
 import { resolverFactory } from "./resolvers";
 import { streamifyResponse } from "./streamify";
+import * as postProcessor from "./post-processor";
 import sharp from "sharp";
 
 const debug = createDebug("serverless-iiif:lambda");
@@ -113,15 +115,31 @@ const executeWithJp2Retry = async (
   geometryFunction: GeometryFunction,
   density?: number,
   sharpOptions: Record<string, any> = {},
-) => {
+): Promise<{
+  body: ProcessorResult;
+  spec: postProcessor.ProcessorSpec;
+}> => {
+  let processor = buildProcessor(
+    uri,
+    streamResolver,
+    geometryFunction,
+    density,
+    sharpOptions,
+  );
+  const spec = {
+    id: processor.id,
+    info: !!processor.info,
+    region: processor.region,
+    size: processor.size,
+    rotation: processor.rotation,
+    quality: processor.quality,
+    format: processor.format,
+  };
   try {
-    return await buildProcessor(
-      uri,
-      streamResolver,
-      geometryFunction,
-      density,
-      sharpOptions,
-    ).execute();
+    return {
+      body: await processor.execute(),
+      spec,
+    };
   } catch (err: any) {
     if (
       /Invalid tile part index/.test(err.message) &&
@@ -130,7 +148,7 @@ const executeWithJp2Retry = async (
       console.warn(
         "Encountered JP2 tile part index error. Trying oneshot load.",
       );
-      return await buildProcessor(
+      processor = buildProcessor(
         uri,
         streamResolver,
         geometryFunction,
@@ -139,7 +157,11 @@ const executeWithJp2Retry = async (
           ...sharpOptions,
           jp2: { ...sharpOptions.jp2, oneshot: true },
         },
-      ).execute();
+      );
+      return {
+        body: await processor.execute(),
+        spec,
+      };
     }
     throw err;
   }
@@ -157,19 +179,96 @@ const handleImageRequest = async (
   );
   try {
     const uri = getUri(event);
-    const result = await executeWithJp2Retry(
+    const { body, spec } = await executeWithJp2Retry(
       uri,
       streamResolver,
       geometryFunction,
       density,
     );
 
-    return makeResponse(result);
+    const response = makeResponse(body);
+    if (shouldPostProcess(event, body)) {
+      return await applyPostProcessor(event, uri, body, spec, response);
+    }
+    return response;
   } catch (err) {
     return {
       statusCode: err.statusCode || 500,
       headers: { "Content-Type": "text/plain" },
       body: err.message || String(err),
+    };
+  }
+};
+
+// Only generated images are post-processed; info.json documents, redirects,
+// and errors are returned as-is.
+const shouldPostProcess = (
+  event: LambdaEvent,
+  result: ProcessorResult,
+): result is ContentResult =>
+  postProcessor.isEnabled() &&
+  result.type === "content" &&
+  !/\/info\.json$/.test(eventPath(event));
+
+// Headers a post-processor may not set: the content type comes from its
+// `contentType` field, and framing headers are managed by Lambda.
+const ProtectedHeaders = new Set([
+  "content-type",
+  "content-length",
+  "transfer-encoding",
+  "connection",
+]);
+
+const applyPostProcessor = async (
+  event: LambdaEvent,
+  uri: string,
+  result: ContentResult,
+  iiifParams: postProcessor.ProcessorSpec,
+  response: LambdaResponse,
+): Promise<LambdaResponse> => {
+  try {
+    const processed = await postProcessor.postProcess({
+      body: Buffer.isBuffer(result.body)
+        ? result.body
+        : Buffer.from(result.body),
+      contentType: result.contentType,
+      canonicalLink: result.canonicalLink,
+      profileLink: result.profileLink,
+      request: {
+        uri,
+        path: eventPath(event),
+        headers: Object.freeze({ ...(event.headers || {}) }),
+      },
+      iiifParams,
+      event: structuredClone(event),
+    });
+    const extraHeaders = Object.fromEntries(
+      Object.entries(processed.headers).filter(
+        ([name]) => !ProtectedHeaders.has(name.toLowerCase()),
+      ),
+    );
+    return {
+      ...response,
+      headers: {
+        ...response.headers,
+        ...extraHeaders,
+        "Content-Type": processed.contentType,
+      },
+      body: processed.body,
+    };
+  } catch (err) {
+    if (postProcessor.onErrorPolicy() === "passthrough") {
+      console.warn("Post-processor failed; returning unprocessed image:", err);
+      return response;
+    }
+    console.error("Post-processor failed:", err);
+    return {
+      statusCode: 500,
+      headers: {
+        "Content-Type": "text/plain",
+        "Cache-Control": "no-store",
+      },
+      body: "Post-processing failed",
     };
   }
 };
