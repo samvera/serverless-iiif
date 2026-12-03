@@ -1,6 +1,6 @@
 // Loads post-processors the way Lambda does: from a bundle built the way SAM
-// builds the function (esbuild, CommonJS), in a separate Node process, with the
-// layer's node_modules directory on NODE_PATH. Jest's module system can't do a
+// builds the function (esbuild, CommonJS), in a separate Node process, through
+// a hook file, with the layer's node_modules directory on NODE_PATH. Jest's module system can't do a
 // real dynamic import(), so the ES module path can only be tested this way.
 
 import { execFileSync } from "child_process";
@@ -30,15 +30,21 @@ pp.postProcess({
   body: Buffer.from("IMG"),
   contentType: "image/jpeg",
   request: { uri: "u", path: "p", headers: {} },
+  iiifParams: {},
   event: {},
 }).then(
   (out) => console.log(JSON.stringify({ body: out.body.toString(), headers: out.headers })),
-  (err) => { console.log(JSON.stringify({ error: err.code || err.message })); },
+  (err) => { console.log(JSON.stringify({ error: err.error?.code || err.message })); },
 );
 `;
 
 // Returns what the bundled loader produced for the given module, or the error.
 const load = (specifier: string, nodeFlags: string[] = []) => {
+  const hooks = fs.mkdtempSync(path.join(tmpDir, "hooks-"));
+  fs.writeFileSync(
+    path.join(hooks, "10-hook.json"),
+    JSON.stringify({ module: specifier, config: { tag: "cfg" } }),
+  );
   const output = execFileSync(
     process.execPath,
     [...nodeFlags, path.join(tmpDir, "runner.js"), bundle],
@@ -46,8 +52,7 @@ const load = (specifier: string, nodeFlags: string[] = []) => {
       env: {
         ...process.env,
         NODE_PATH: modules,
-        postProcessor: specifier,
-        postProcessorConfig: '{"tag":"cfg"}',
+        hooksPath: hooks,
       },
       encoding: "utf8",
     },

@@ -1,0 +1,60 @@
+# Config for scripts/harness.js. Copy to harness.yml (gitignored) and edit.
+
+# Environment for the handler: the same variables the Lambda function gets
+# (see template.yml), plus anything else the process needs, such as AWS
+# credentials and debug logging. Objects are passed as JSON strings.
+env:
+  sourceBucket: my-iiif-source-bucket
+  resolverTemplate: "%s.tif"
+  # density: 600
+  # pyramidLimit: 256
+  # preflight: true
+  # forceHost: iiif.example.edu
+  # debugBorder: true
+  # pageThreshold: 1
+  # corsAllowOrigin: REFLECT_ORIGIN
+  # Directory of post-processing hook files (instead of
+  # /opt/serverless-iiif/hooks); see docs/pages/docs/advanced-usage/post-processing.mdx.
+  # hooksPath: /absolute/path/to/hooks
+  # What the template's AdditionalEnvironment parameter sets: extra variables,
+  # unpacked when the handler loads (and on reload). Existing variables win.
+  # additionalEnvironment:
+  #   C2PA_SECRET: my-secret
+
+  AWS_PROFILE: default
+  AWS_REGION: us-east-1
+  DEBUG: "serverless-iiif:*"
+
+  # Extra module folders, separated by ":", like a Lambda layer's
+  # /opt/nodejs/node_modules. Install packages there without touching this
+  # project, e.g. `npm install --prefix ~/.iiif-harness-modules <package>`.
+  # NODE_PATH: /home/me/.iiif-harness-modules/node_modules
+
+  # "true" exercises the buffered (non-streaming) wrapper instead of the
+  # streaming one Lambda uses.
+  # STREAMIFY_DISABLED: true
+
+# Headers sent with every request. `host` determines the IDs and URLs in
+# info.json (defaults to localhost:3000).
+headers:
+  host: localhost:3000
+  # x-forwarded-proto: https
+
+# Where non-text response bodies (images) are written, relative to the
+# project root.
+output: harness-output
+
+# Named requests to run by name at the prompt or on the command line. A request
+# is a path, or an object with path and optional method, query, headers, and
+# cookies.
+requests:
+  root: /
+  info: /iiif/3/sample/info.json
+  full: /iiif/3/sample/full/max/0/default.jpg
+  thumb: /iiif/2/sample/full/200,/0/default.jpg
+  tile: /iiif/3/sample/0,0,1024,1024/512,/0/default.jpg
+  preflight:
+    path: /iiif/3/sample/full/!300,300/0/default.png
+    headers:
+      x-preflight-location: s3://my-iiif-source-bucket/path/to/sample.tif
+      x-preflight-dimensions: '{"width": 4000, "height": 3000, "limit": 256}'

@@ -1,3 +1,5 @@
+// Must come first: unpacks AdditionalEnvironment before anything reads process.env.
+import "./environment";
 import { LambdaEvent, LambdaResponse, LambdaContext } from "./contracts";
 import {
   GeometryFunction,
@@ -240,7 +242,7 @@ const applyPostProcessor = async (
         headers: Object.freeze({ ...(event.headers || {}) }),
       },
       iiifParams,
-      event: structuredClone(event),
+      event,
     });
     const extraHeaders = Object.fromEntries(
       Object.entries(processed.headers).filter(
@@ -257,11 +259,9 @@ const applyPostProcessor = async (
       body: processed.body,
     };
   } catch (err) {
-    if (postProcessor.onErrorPolicy() === "passthrough") {
-      console.warn("Post-processor failed; returning unprocessed image:", err);
-      return response;
-    }
-    console.error("Post-processor failed:", err);
+    // A hook with the `fail` policy failed, or a hook file is invalid. Hooks
+    // with the `passthrough` policy are skipped by postProcess itself.
+    console.error(err);
     return {
       statusCode: 500,
       headers: {

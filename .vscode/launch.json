@@ -1,0 +1,43 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug handler (harness)",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/harness.js",
+      "args": ["-c", "${workspaceFolder}/harness.yml"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "sourceMaps": true,
+      "resolveSourceMapLocations": [
+        "**",
+        "!**/node_modules/**"
+      ],
+      "skipFiles": ["<node_internals>/**"]
+    },
+    {
+      "name": "Debug handler (harness, one request)",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/harness.js",
+      "args": ["-c", "${workspaceFolder}/harness.yml", "${input:harnessRequest}"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "sourceMaps": true,
+      "resolveSourceMapLocations": [
+        "**",
+        "!**/node_modules/**"
+      ],
+      "skipFiles": ["<node_internals>/**"]
+    }
+  ],
+  "inputs": [
+    {
+      "id": "harnessRequest",
+      "type": "promptString",
+      "description": "Request name from harness.yml, or a path such as /iiif/3/sample/info.json",
+      "default": "info"
+    }
+  ]
+}

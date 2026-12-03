@@ -1,3 +1,6 @@
+import fs from "fs";
+import os from "os";
+import path from "path";
 import * as IIIF from "iiif-processor";
 import { handler } from "../src/index";
 import * as helpers from "../src/helpers";
@@ -33,14 +36,27 @@ jest.mock(
   { virtual: true },
 );
 
+let hooksDir: string;
+
+// Installs the test post-processor through a hook file, as a layer would.
+const installHook = (fields: Record<string, unknown> = {}) => {
+  fs.writeFileSync(
+    path.join(hooksDir, "10-test.json"),
+    JSON.stringify({ module: "test-layer-post-processor", ...fields }),
+  );
+  resetPostProcessor();
+};
+
 describe("index.handler with a post-processor", () => {
   const context = {};
 
   beforeEach(() => {
-    resetPostProcessor();
+    hooksDir = fs.mkdtempSync(path.join(os.tmpdir(), "hooks-"));
+    process.env.hooksPath = hooksDir;
+    installHook();
     postProcessFn.mockReset();
     initFn.mockReset();
-    process.env.postProcessor = "test-layer-post-processor";
+    jest.spyOn(console, "info").mockImplementation(() => {});
     jest.spyOn(console, "error").mockImplementation(() => {});
     jest.spyOn(console, "warn").mockImplementation(() => {});
     jest.spyOn(helpers, "eventPath").mockImplementation(() => imagePath);
@@ -49,8 +65,9 @@ describe("index.handler with a post-processor", () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
-    delete process.env.postProcessor;
-    delete process.env.postProcessorOnError;
+    delete process.env.hooksPath;
+    fs.rmSync(hooksDir, { recursive: true, force: true });
+    resetPostProcessor();
   });
 
   const execute = (result: IIIF.ProcessorResult) =>
@@ -221,8 +238,9 @@ describe("index.handler with a post-processor", () => {
       expect(postProcessFn).not.toHaveBeenCalled();
     });
 
-    it("anything when no module is configured", async () => {
-      delete process.env.postProcessor;
+    it("anything when no hooks are installed", async () => {
+      fs.rmSync(path.join(hooksDir, "10-test.json"));
+      resetPostProcessor();
       execute(imageResult());
       const result = await callHandler(handler, event, context);
       expect(result.body).toBe("[ORIGINAL]");
@@ -249,7 +267,7 @@ describe("index.handler with a post-processor", () => {
     });
 
     it("returns the original image with the passthrough policy", async () => {
-      process.env.postProcessorOnError = "passthrough";
+      installHook({ onError: "passthrough" });
       const result = await callHandler(handler, event, context);
       expect(result).toMatchObject({
         statusCode: 200,
@@ -259,13 +277,24 @@ describe("index.handler with a post-processor", () => {
       expect(console.warn).toHaveBeenCalled();
     });
 
+    it("returns an uncacheable 500 for an invalid hook file", async () => {
+      fs.writeFileSync(path.join(hooksDir, "20-bad.json"), "{not json");
+      resetPostProcessor();
+      const result = await callHandler(handler, event, context);
+      expect(result).toMatchObject({
+        statusCode: 500,
+        body: "Post-processing failed",
+        headers: { "Cache-Control": "no-store" },
+      });
+    });
+
     it("applies the policy when init fails too", async () => {
       postProcessFn.mockResolvedValue(undefined);
       initFn.mockRejectedValue(new Error("no secret"));
       const failed = await callHandler(handler, event, context);
       expect(failed.statusCode).toBe(500);
 
-      process.env.postProcessorOnError = "passthrough";
+      installHook({ onError: "passthrough" });
       const passed = await callHandler(handler, event, context);
       expect(passed).toMatchObject({ statusCode: 200, body: "[ORIGINAL]" });
     });
