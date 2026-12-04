@@ -41,6 +41,7 @@
     "lint-fix": "eslint --fix --ext .ts src tests",
     "test": "node scripts/test.js",
     "test-coverage": "node scripts/test.js --coverage",
+    "harness": "node scripts/harness.js",
     "build": "bin/build build",
     "test-build": "bin/build test-build",
     "deploy": "bin/build deploy",

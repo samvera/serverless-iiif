@@ -34,7 +34,7 @@
 - PRs: describe intent, link issues, include tests, and note infra/template changes. Ensure CI, lint, and tests pass.
 
 ## Security & Configuration Tips
-- Configuration via env vars: `sourceBucket`, `resolverTemplate`, `density`, `pyramidLimit`, `preflight`, `forceHost`, `debugBorder`, `pageThreshold`, and CORS (`corsAllow*`).
+- Configuration via env vars: `sourceBucket`, `resolverTemplate`, `density`, `pyramidLimit`, `preflight`, `forceHost`, `debugBorder`, `pageThreshold`, CORS (`corsAllow*`), `additionalEnvironment` (JSON object of extra variables, unpacked at startup by `src/environment.ts`), and `hooksPath` (directory of post-processing hook files, default `/opt/serverless-iiif/hooks`; see `src/post-processor.ts`).
 - Local dev: load values with `.env` (uses `dotenv`). Do not commit secrets.
 - SAM/Docker required for builds that match Lambda architecture.
 

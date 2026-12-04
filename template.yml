@@ -35,7 +35,41 @@ Metadata:
         Parameters:
           - ForceHost
           - Preflight
+      - Label:
+          default: "Extensions"
+        Parameters:
+          - AdditionalLayers
+          - AdditionalPolicies
+          - AdditionalEnvironment
 Parameters:
+  AdditionalEnvironment:
+    Type: String
+    Description: >
+      JSON object of additional environment variables for the IIIF function,
+      such as settings for post-processing hooks (e.g.,
+      `{"C2PA_SECRET":"my-c2pa-secret-name","LOG_LEVEL":"debug"}`). Values can
+      be strings, numbers, or booleans. Don't put secrets here. They are added
+      when the function starts, so variables read by the Node.js runtime itself
+      (such as `NODE_OPTIONS`) have no effect, and they don't replace variables
+      the function already has.
+    Default: ""
+  AdditionalLayers:
+    Type: String
+    Description: >
+      Comma-separated ARNs (including versions, without spaces) of additional
+      Lambda layers for the IIIF function, such as layers that add
+      post-processing hooks. Layers must be in the same region as the stack,
+      built for the same architecture and runtime as the IIIF function, and
+      shared with this account. Lambda allows at most five layers per function,
+      including the IIIF function's own dependencies layer.
+    Default: ""
+  AdditionalPolicies:
+    Type: String
+    Description: >
+      Comma-separated ARNs (without spaces) of IAM managed policies to attach to
+      the IIIF function's role, granting any permissions that additional layers
+      need (e.g., KMS or Secrets Manager).
+    Default: ""
   CorsAllowCredentials:
     Type: String
     Description: >
@@ -123,6 +157,15 @@ Conditions:
   UseForceHost:
     Fn::Not:
       - Fn::Equals: [!Ref ForceHost, ""]
+  UseAdditionalEnvironment:
+    Fn::Not:
+      - Fn::Equals: [!Ref AdditionalEnvironment, ""]
+  UseAdditionalLayers:
+    Fn::Not:
+      - Fn::Equals: [!Ref AdditionalLayers, ""]
+  UseAdditionalPolicies:
+    Fn::Not:
+      - Fn::Equals: [!Ref AdditionalPolicies, ""]
   UsePixelDensity:
     Fn::Not:
       - Fn::Equals: [!Ref PixelDensity, 0]
@@ -156,31 +199,23 @@ Resources:
         Ref: IiifLambdaTimeout
       CodeUri: ./src
       Layers:
-        - !Ref Dependencies
-      Policies:
-        - AWSLambdaExecute
-        - Version: "2012-10-17"
-          Statement:
-            - Effect: Allow
-              Action:
-                - s3:ListAllMyBuckets
-              Resource: "*"
-            - Effect: Allow
-              Action:
-                - s3:GetObject
-                - s3:GetObjectACL
-              Resource:
-                Fn::Sub: "arn:aws:s3:::${SourceBucket}/*"
-        - Version: "2012-10-17"
-          Statement:
-            - Effect: Allow
-              Action:
-                - s3:ListBucket
-                - s3:GetBucketLocation
-              Resource:
-                Fn::Sub: "arn:aws:s3:::${SourceBucket}"
+        Fn::If:
+          - UseAdditionalLayers
+          - Fn::Split:
+              - ","
+              - Fn::Join:
+                  - ","
+                  - - !Ref Dependencies
+                    - !Ref AdditionalLayers
+          - - !Ref Dependencies
+      Role: !GetAtt IiifFunctionRole.Arn
       Environment:
         Variables:
+          additionalEnvironment:
+            Fn::If:
+              - UseAdditionalEnvironment
+              - !Ref AdditionalEnvironment
+              - !Ref AWS::NoValue
           corsAllowCredentials: !Ref CorsAllowCredentials
           corsAllowOrigin: !Ref CorsAllowOrigin
           corsAllowHeaders: !Ref CorsAllowHeaders
@@ -214,6 +249,62 @@ Resources:
         Target: es2022
         External:
           - sharp
+  # Defined here, rather than with the function's Policies property, so that
+  # AdditionalPolicies can be added to its list of managed policies. It has the
+  # logical ID and policies SAM would generate, so existing stacks update it in
+  # place.
+  IiifFunctionRole:
+    Type: "AWS::IAM::Role"
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action:
+              - sts:AssumeRole
+            Principal:
+              Service:
+                - lambda.amazonaws.com
+      ManagedPolicyArns:
+        Fn::If:
+          - UseAdditionalPolicies
+          - Fn::Split:
+              - ","
+              - Fn::Join:
+                  - ","
+                  - - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+                    - !Sub "arn:${AWS::Partition}:iam::aws:policy/AWSLambdaExecute"
+                    - !Ref AdditionalPolicies
+          - - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+            - !Sub "arn:${AWS::Partition}:iam::aws:policy/AWSLambdaExecute"
+      Policies:
+        - PolicyName: IiifFunctionRolePolicy1
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:ListAllMyBuckets
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectACL
+                Resource:
+                  Fn::Sub: "arn:aws:s3:::${SourceBucket}/*"
+        - PolicyName: IiifFunctionRolePolicy2
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:ListBucket
+                  - s3:GetBucketLocation
+                Resource:
+                  Fn::Sub: "arn:aws:s3:::${SourceBucket}"
+      Tags:
+        - Key: "lambda:createdBy"
+          Value: SAM
   MetadataFunction:
     Condition: CreateMetadataFunction
     Type: "AWS::Serverless::Function"

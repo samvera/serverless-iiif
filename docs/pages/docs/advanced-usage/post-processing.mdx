@@ -1,0 +1,169 @@
+import { Callout } from 'nextra/components';
+
+### Post-Processing
+
+The IIIF function can pass each generated image through one or more *post-processors* before returning it. A
+post-processor is a Node.js module, supplied in a [Lambda layer](https://docs.aws.amazon.com/lambda/latest/dg/chapter-layers.html),
+that can replace the image body, change its content type, and add response headers. Uses include embedding provenance
+data (such as a C2PA manifest), adding watermarks, and attaching custom headers.
+
+A layer turns its post-processor on by including a *hook file* that names the module and its settings. To use one,
+add the layer to the stack with `AdditionalLayers`, and grant any permissions it needs with `AdditionalPolicies`.
+Post-processing runs in the IIIF function itself, so no other Lambda function, S3 round trip, or CloudFront function is
+involved.
+
+#### What gets post-processed
+
+Only generated images. `info.json` documents, redirects, and errors are returned unchanged. CloudFront caches the
+post-processed response like any other. If you don't want the post-processed response cached, include a
+`Cache-Control: no-store` header in the result.
+
+#### Parameters
+
+| Parameter | Description |
+|---|---|
+| `AdditionalLayers` | Comma-separated ARNs (including versions, without spaces) of extra layers for the IIIF function, such as layers that provide post-processors |
+| `AdditionalPolicies` | Comma-separated ARNs (without spaces) of IAM managed policies to attach to the IIIF function's role, for permissions the layers need (for example, KMS or Secrets Manager) |
+| `AdditionalEnvironment` | A JSON object of extra environment variables for the IIIF function, such as `{"C2PA_SECRET":"my-c2pa-secret-name","SIGNING_MODE":"strict"}`. Values can be strings, numbers, or booleans |
+
+CloudFormation can't build a set of environment variables from a parameter, so `AdditionalEnvironment` reaches the
+function as a single `additionalEnvironment` variable, which the function unpacks into `process.env` as it starts,
+before it reads any other settings or hook files. That has a few consequences:
+
+* Variables the function already has, from its other parameters or from Lambda (such as `sourceBucket` or
+  `AWS_REGION`), are kept, and a warning is logged for each one listed again.
+* Variables the Node.js runtime reads before any code runs, such as `NODE_OPTIONS` and `NODE_PATH`, have no effect.
+* Invalid JSON, a value that isn't an object, or a name that isn't a valid variable name stops the function from
+  starting, so every request fails until the parameter is fixed.
+* The Lambda console shows the JSON as one `additionalEnvironment` variable.
+* Lambda limits all of a function's environment variables together to 4 KB.
+
+Lambda allows at most five layers per function, including the IIIF function's own dependencies layer, so up to four
+additional layers. One layer can contain several hook files.
+
+<Callout type="warning">
+  Post-processors run with the IIIF function's IAM role, memory, and timeout. Any permissions granted through
+  `AdditionalPolicies` are available to the whole function, and the function's `IiifLambdaTimeout` must cover both
+  image generation and post-processing. Don't put secrets in a hook file or in `AdditionalEnvironment` (which appears in the stack's parameters); put a reference to the secret (such as a
+  Secrets Manager ARN) in its `config`, and fetch the secret in `init`.
+</Callout>
+
+#### Hook files
+
+The IIIF function looks for hook files when it starts: every `.json` file anywhere under `/opt/serverless-iiif/hooks`,
+which is where a layer's `serverless-iiif/hooks/` directory ends up. Each one enables one post-processor:
+
+```JSON
+{
+  "module": "@example/c2pa-signer",
+  "config": { "secret": "${env:C2PA_SECRET}" },
+  "onError": "fail"
+}
+```
+
+| Field | Description |
+|---|---|
+| `module` | The module to load: a package name in a layer's `nodejs/node_modules` directory, an absolute path such as `/opt/nodejs/my-processor/index.js`, or a path relative to the hook file (starting with `./` or `../`) |
+| `config` | Optional object passed to the module's `init` function. Any `${env:NAME}` in its strings is replaced with the value of that environment variable: one from `AdditionalEnvironment`, or one of the function's built-in variables such as `AWS_REGION` or `AWS_LAMBDA_FUNCTION_NAME` |
+| `onError` | `fail` (default) returns a `500` error when this post-processor fails; `passthrough` skips it and continues with the image as it was |
+
+A hook file that can't be read, isn't valid, or refers to an unset environment variable makes every image request fail
+with a `500`, since there's no `onError` setting to apply. The function logs the hooks it found, in order, when it
+first post-processes an image.
+
+#### Order
+
+Post-processors run in the order of their hook files' paths relative to `/opt/serverless-iiif/hooks`, compared
+character by character (so `20-sign.json` runs before `3-watermark.json`, and uppercase letters sort before lowercase).
+Name hook files with numeric prefixes of the same length, like `init.d` scripts, for example `10-watermark.json` and
+`20-sign.json`.
+
+Each post-processor receives the body and content type returned by the one before it. Their response headers are
+combined, and when two set the same header, the later one wins.
+
+Layers are merged into `/opt` in the order listed, and when two layers contain a file at the same path, only one copy
+is kept. Give each layer's hook files distinctive names (or put them in a subdirectory named after the layer) so they
+don't replace each other.
+
+#### Writing a post-processor
+
+The module must export a `postProcess` function (as a named export, a CommonJS property, or the default export). It may
+also export an `init` function, which is called once per execution environment, before the first image, with its hook
+file's `config` (or `{}`). If loading the module or `init` fails, the hook's `onError` policy applies to that request,
+and both are retried on the next one.
+
+```JavaScript
+// nodejs/node_modules/my-processor/index.js
+let settings;
+
+exports.init = async (config) => {
+  settings = config; // e.g., load keys or certificates here
+};
+
+exports.postProcess = async ({ body, contentType, canonicalLink, profileLink, request, iiifParams, event }) => {
+  if (contentType !== 'image/jpeg') return; // returning nothing leaves the image unchanged
+  if (event.queryStringParameters?.unsigned === 'true') return;
+  const signed = await sign(body, settings);
+  return {
+    body: signed, // Buffer or Uint8Array
+    headers: { 'X-Processed-By': 'my-processor' }
+  };
+};
+```
+
+`postProcess` receives:
+
+* `body`: the image, as a `Buffer` (the output of the previous post-processor, if there is one)
+* `contentType`: its MIME type
+* `canonicalLink` and `profileLink`: the IIIF canonical URL and profile for the image
+* `request`: `{ uri, path, headers }` describing the incoming request (`headers` is read-only)
+* `iiifParams`: the request's IIIF parameters: `{ id, info, region, size, rotation, quality, format }`
+* `event`: a copy of the [Lambda function URL event](https://docs.aws.amazon.com/lambda/latest/dg/urls-invocation.html#urls-payloads),
+  for decisions based on anything else in the request, such as query string parameters, cookies, or the request context.
+  Each post-processor gets its own copy, and changing it has no effect on the IIIF function or other post-processors.
+
+<Callout type="info">
+  If CloudFront sits in front of the function, only the headers, query strings, and cookies that the distribution
+  forwards to the origin (through its cache policy or origin request policy) appear in `request.headers` and `event`.
+  Anything the post-processor's output depends on should also be part of the cache key, or CloudFront may serve one
+  variant to requests that should get another.
+</Callout>
+
+It can return nothing, to leave the image as it is, or an object with any of:
+
+* `body`: a replacement `Buffer` or `Uint8Array`
+* `contentType`: a replacement MIME type
+* `headers`: additional response headers, as string values. `Content-Type`, `Content-Length`, `Transfer-Encoding`, and
+  `Connection` are ignored (use `contentType` to change the type), and the CORS headers are always set by the IIIF function.
+
+Anything else (a string body, non-string header values, and so on) is treated as a failure and handled according to the
+hook's `onError` policy.
+
+#### Packaging the layer
+
+A layer that provides a post-processor looks like this:
+
+```
+serverless-iiif/hooks/20-my-processor.json
+nodejs/node_modules/my-processor/index.js
+```
+
+* Put the module under `nodejs/node_modules/<name>/` in the layer, so it can be loaded by name, or anywhere else in the
+  layer and refer to it by a path relative to the hook file (for example, `"module": "../../my-processor/index.js"` for
+  `/opt/my-processor/index.js`).
+* The module can be CommonJS or an ES module. For an ES module loaded by name, include a `package.json` in its
+  directory with `"type": "module"` and a `main` field (for example, `{ "name": "<name>", "type": "module", "main": "index.js" }`);
+  without `main`, only `index.js` is found. Alternatively, refer to the file itself (such as
+  `/opt/nodejs/node_modules/<name>/index.mjs`).
+* Bundling the module into a single file (with esbuild or `bun build --target=node`) keeps its dependencies from
+  overwriting the IIIF function's own dependencies, which share `/opt/nodejs/node_modules`.
+* Build any native code for the same runtime (Node.js 24 on Amazon Linux 2023) and architecture as the IIIF function.
+* The function and all of its layers must fit within Lambda's 250 MB unzipped limit, which the image-processing
+  dependencies already use a good share of.
+* The layer must be in the same region as the stack and, if it belongs to another account, shared with yours.
+
+<Callout type="info">
+  To try hook files without deploying, set the `hooksPath` environment variable to a local directory of hook files.
+  `scripts/harness.js` runs the IIIF handler locally with settings from a config file, including `hooksPath` and
+  `additionalEnvironment`.
+</Callout>

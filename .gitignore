@@ -31,7 +31,13 @@ sharp-lambda-layer.*
 *.log
 .vscode/*
 !.vscode/settings.json
+!.vscode/launch.json
 dependencies/*
 !dependencies/Makefile
 src/dist
 dist/**
+
+# Debug harness (scripts/harness.js)
+harness.yml
+harness.json
+harness-output
