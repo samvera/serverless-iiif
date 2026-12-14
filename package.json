@@ -28,7 +28,7 @@
     "jest-environment-jsdom": "^30.2.0",
     "nodemon": "^3.1.11",
     "node-addon-api": "^8.8.0",
-    "node-gyp": "^12.4.0",
+    "node-gyp": "^13.2.0",
     "sharp": "^0.35.0",
     "ts-jest": "^29.4.1",
     "tsup": "^8.5.1",
